@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "Extrator SED - PDF/Excel Marilia",
+  "version": "9.0",
+  "description": "Baixa o PDF/Excel gerado pelo site para cada escola da URE Marilia (versao robusta)",
+  "permissions": ["activeTab", "scripting", "downloads", "tabs", "webNavigation"],
+  "host_permissions": ["*://sed.educacao.sp.gov.br/*"],
+  "background": { "service_worker": "background.js" },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Extrator SED - Marilia"
+  }
+}
