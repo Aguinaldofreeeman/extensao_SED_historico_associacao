@@ -89,6 +89,15 @@ API.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
     }, 1000);
     return true;
   }
+  if (msg.acao === 'listarDownloads') {
+    API.downloads.search({ limit: 10 }, function (itens) {
+      var lista = (itens || []).map(function (it) {
+        return { filename: it.filename, url: it.url, state: it.state, startTime: it.startTime, error: it.error };
+      });
+      sendResponse({ downloads: lista });
+    });
+    return true;
+  }
 });
 
 /* ------------------------------------------------------------------ */

@@ -24,40 +24,76 @@ function nomeEscolaSelecionada(){
   return 'sem_escola';
 }
 
+function textoDe(el){
+  return ((el.innerText||el.value||el.textContent||el.getAttribute('aria-label')||el.getAttribute('title')||'').trim()).toLowerCase();
+}
+
+// Coleta elementos incluindo shadow DOM (alguns componentes usam shadow root).
+function todosElementos(root){
+  root = root || document;
+  var resultado = [];
+  var els = Array.prototype.slice.call(root.querySelectorAll('*'));
+  els.forEach(function(el){
+    resultado.push(el);
+    if(el.shadowRoot){
+      resultado = resultado.concat(todosElementos(el.shadowRoot));
+    }
+  });
+  return resultado;
+}
+
+// "CSV" + "sem formatação" em qualquer ordem/variante.
+function ehOpcaoCsv(txt){
+  if(txt.indexOf('csv')<0) return false;
+  return txt.indexOf('sem formata')>=0 || txt.indexOf('sem format')>=0 ||
+         txt.indexOf('bruto')>=0 || txt.indexOf('raw')>=0 || txt.indexOf('plano')>=0;
+}
+
+var ultimoModalEl = null; // elemento clicado na opcao CSV (referencia para achar o modal)
+
 // Clica na opcao "Arquivo CSV sem formatação" do modal do Excel, se ele aparecer.
 async function confirmarModalCsv(maxMs){
   var inicio=Date.now();
   while(Date.now()-inicio < (maxMs||6000)){
-    var clicou=false;
-    var candidatos=Array.prototype.slice.call(document.querySelectorAll('button,a,input[type=button],input[type=submit],label,span,div[role="button"],[onclick]'));
+    var candidatos=todosElementos(document).filter(function(el){
+      var tag=(el.tagName||'').toLowerCase();
+      return tag==='button'||tag==='a'||tag==='input'||tag==='label'||tag==='span'||tag==='li'||tag==='td'||tag==='div';
+    });
     for(var i=0;i<candidatos.length;i++){
       var el=candidatos[i];
-      var txt=((el.innerText||el.value||el.textContent||el.getAttribute('aria-label')||'').trim()).toLowerCase();
-      if(txt.indexOf('arquivo csv sem formata')>=0 || (txt.indexOf('csv sem formata')>=0)){
-        try{ el.click(); clicou=true; break; }catch(e){}
+      var txt=textoDe(el);
+      if(ehOpcaoCsv(txt)){
+        try{ ultimoModalEl=el; cliqueRobusto(el); await sleep(500); return true; }catch(e){}
       }
     }
-    if(clicou){ await sleep(500); return true; }
     await sleep(250);
   }
   return false;
 }
 
-// Após escolher a opcao CSV no modal, clica no botao de confirmacao/OK do modal, se houver.
+// Após escolher a opcao CSV, clica no botao de confirmacao do modal (se existir).
 async function clicarConfirmacaoModal(maxMs){
-  var termos=['ok','confirmar','exportar','baixar','gerar','continuar','fechar','sim'];
+  var termos=['ok','confirmar','exportar','baixar','gerar','continuar','sim'];
   var inicio=Date.now();
   while(Date.now()-inicio < (maxMs||4000)){
-    var clicou=false;
-    var botoes=Array.prototype.slice.call(document.querySelectorAll('button,input[type=button],input[type=submit],a'));
-    for(var i=0;i<botoes.length;i++){
-      var b=botoes[i];
-      var txt=((b.innerText||b.value||b.textContent||'').trim()).toLowerCase();
-      if(termos.some(function(t){return txt===t || txt.indexOf(t)>=0;})){
-        try{ b.click(); clicou=true; break; }catch(e){}
+    // Escopo: dialogs presentes OU o container do elemento clicado (evita clicar na tabela).
+    var escopos=Array.prototype.slice.call(document.querySelectorAll('[role="dialog"],.modal,.modal-dialog,.swal-modal,.ui-dialog'));
+    if(!escopos.length && ultimoModalEl){
+      var pai=ultimoModalEl.parentElement;
+      for(var n=0;n<6 && pai && pai!==document.body;n++){ escopos.push(pai); pai=pai.parentElement; }
+    }
+    for(var s=0;s<escopos.length;s++){
+      var botoes=Array.prototype.slice.call(escopos[s].querySelectorAll('button,input[type=button],input[type=submit],a'));
+      for(var i=0;i<botoes.length;i++){
+        var b=botoes[i];
+        // Nunca clica nos botoes da propria tabela de professores.
+        var txt=textoDe(b);
+        if(txt.indexOf('pdf')>=0) continue;
+        if(termos.some(function(t){return txt===t || txt.indexOf(t)>=0;})){
+          try{ cliqueRobusto(b); await sleep(500); return true; }catch(e){}
+        }
       }
     }
-    if(clicou){ await sleep(500); return true; }
     await sleep(250);
   }
   return false;
@@ -118,26 +154,62 @@ function temTabelaProfessores(){
 }
 
 // Extrai o nome do professor da linha (tr) que contem o botao.
+// Usa o indice da coluna "Nome" no cabecalho da tabela para nao pegar "Ano Letivo".
 function nomeDaLinha(botao){
-  var el = botao;
-  // Sobe ate encontrar a <tr> mais proxima
-  for(var k=0; k<10 && el; k++){
-    if(el.tagName && el.tagName.toLowerCase()==='tr'){
-      var celulas = Array.prototype.slice.call(el.querySelectorAll('td'));
-      // Coluna Nome e geralmente a segunda td (indice 1), depois de Ano Letivo
-      for(var c=0; c<celulas.length; c++){
-        var txt = celulas[c].textContent||'';
-        if(txt.trim() && txt.trim()!=='Visualizar' && txt.trim()!=='Exportar PDF' && txt.trim()!=='Exportar Excel'){
-          return txt.trim();
-        }
-      }
-      // Fallback: pega todo o texto da linha menos os botoes
-      var textoLinha = el.textContent||'';
-      return textoLinha.replace(/Visualizar|Exportar PDF|Exportar Excel|\d{2}\/\d{2}\/\d{4}/g,'').replace(/\s+/g,' ').trim() || 'professor';
+  var tr = botao;
+  for(var k=0; k<12 && tr; k++){
+    if(tr.tagName && tr.tagName.toLowerCase()==='tr') break;
+    tr = tr.parentElement;
+  }
+  if(!tr || !tr.tagName || tr.tagName.toLowerCase()!=='tr') return 'professor';
+
+  var indiceNome = -1;
+  var tabela = tr.closest ? tr.closest('table') : null;
+  if(tabela){
+    var ths = Array.prototype.slice.call(tabela.querySelectorAll('thead th'));
+    if(!ths.length){
+      var primeira = tabela.querySelector('tr');
+      if(primeira) ths = Array.prototype.slice.call(primeira.querySelectorAll('th,td'));
     }
-    el = el.parentElement;
+    for(var i=0;i<ths.length;i++){
+      if((ths[i].textContent||'').trim().toLowerCase().indexOf('nome')>=0){ indiceNome=i; break; }
+    }
+  }
+
+  var celulas = Array.prototype.slice.call(tr.querySelectorAll('td'));
+  if(indiceNome>=0 && celulas[indiceNome]){
+    var nomeCol = (celulas[indiceNome].textContent||'').trim();
+    if(nomeCol) return nomeCol;
+  }
+
+  // Fallback: primeira celula com texto que nao seja ano, botao ou data.
+  for(var c=0;c<celulas.length;c++){
+    var txt=(celulas[c].textContent||'').trim();
+    if(!txt) continue;
+    if(/^\d{4}$/.test(txt)) continue;
+    var low=txt.toLowerCase();
+    if(low==='visualizar'||low==='pdf'||low==='excel'||low.indexOf('exportar')>=0) continue;
+    return txt;
   }
   return 'professor';
+}
+
+// Dispara um clique com eventos completos de mouse (alguns frameworks exigem).
+function cliqueRobusto(el){
+  if(!el) return;
+  var tipos=['pointerdown','mousedown','pointerup','mouseup','click'];
+  tipos.forEach(function(tipo){
+    try{
+      var ev;
+      if(tipo.indexOf('pointer')===0 && typeof PointerEvent!=='undefined'){
+        ev=new PointerEvent(tipo,{bubbles:true,cancelable:true,view:window});
+      } else {
+        ev=new MouseEvent(tipo,{bubbles:true,cancelable:true,view:window});
+      }
+      el.dispatchEvent(ev);
+    }catch(e){}
+  });
+  try{ el.click(); }catch(e){}
 }
 
 // Coleta os botoes "Exportar Excel" da tabela de professores.
@@ -216,12 +288,14 @@ async function processarTabelaProfessores(ext){
     var btn = botoes[i];
     var nome = nomeDaLinha(btn);
     log('('+ (i+1) +'/'+total+') '+nome+' ['+escola+']');
+    // Diagnostico: mostra o HTML do botao (ajuda a entender o site).
+    try{ log('Botao: '+String(btn.outerHTML||'').replace(/\s+/g,' ').slice(0,160), null); }catch(e){}
     try{
       // Ativa a captura ANTES de disparar o download, para que
       // downloads.onDeterminingFilename já esteja com `captura` definido.
       var downloadPromise = esperarDownload(escola,nome,ext);
 
-      btn.click(); await sleep(700);
+      cliqueRobusto(btn); await sleep(700);
 
       // Modal do Excel: escolhe "Arquivo CSV sem formatação".
       if(ext!=='pdf'){
@@ -234,6 +308,15 @@ async function processarTabelaProfessores(ext){
       var rd = await downloadPromise;
       if(rd&&rd.ok){ ok++; log('OK '+rd.arquivo,'ok'); }
       else {
+        // Diagnostico: o navegador registrou algum download?
+        API.runtime.sendMessage({acao:'listarDownloads'}, function(resp){
+          if(resp && resp.downloads && resp.downloads.length){
+            var d=resp.downloads[0];
+            log('Diag: ultimo download "'+d.filename+'" estado='+d.state, null);
+          } else {
+            log('Diag: nenhum download registrado pelo navegador.', 'er');
+          }
+        });
         log('Download nao capturado ('+(rd&&rd.erro)+'). Tentando blob...','er');
         var blobOk = await tentarDownloadBlob();
         if(blobOk){
