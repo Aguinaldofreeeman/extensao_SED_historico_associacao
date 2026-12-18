@@ -98,6 +98,19 @@ API.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
     });
     return true;
   }
+  if (msg.acao === 'salvarArquivo') {
+    // Recebe bytes (base64) do content script e salva com caminho controlado.
+    var destino = nomeArquivo(msg.escola, msg.professor, msg.ext);
+    var dataUrl = 'data:' + (msg.mime || 'application/octet-stream') + ';base64,' + msg.base64;
+    API.downloads.download({ url: dataUrl, filename: destino, saveAs: false, conflictAction: 'uniquify' }, function (id) {
+      if (API.runtime.lastError || !id) {
+        sendResponse({ ok: false, erro: (API.runtime.lastError && API.runtime.lastError.message) || 'download falhou' });
+        return;
+      }
+      sendResponse({ ok: true, arquivo: destino });
+    });
+    return true;
+  }
 });
 
 /* ------------------------------------------------------------------ */

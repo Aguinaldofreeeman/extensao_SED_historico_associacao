@@ -237,6 +237,74 @@ function esperarDownload(escola, professor, ext){
   });
 }
 
+function arrayBufferToBase64(buffer){
+  var bytes = new Uint8Array(buffer);
+  var binary = '';
+  var chunk = 0x8000;
+  for (var i=0; i<bytes.length; i+=chunk){
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i+chunk));
+  }
+  return btoa(binary);
+}
+
+// Le os campos ocultos da linha do professor (mesmos usados pela funcao do site).
+function dadosDaLinha(btn){
+  var td = btn.parentElement;
+  function val(sel){ var el = td ? td.querySelector(sel) : null; return el ? (el.value||'') : ''; }
+  return {
+    cdDiretoria: val('.selCdDiretoria'),
+    cdEscola: val('.selCdEscola'),
+    cpf: val('.selNumeroCpf'),
+    nome: val('.selNome'),
+    outrasEscolas: 'true',
+    anoLetivo: val('.selAnoLetivo'),
+    exportaExcel: '1',
+    professor: document.title === 'Histórico de Associações Professor' ? 'true' : 'false',
+    flAtribuicaoCongelada: btn.getAttribute('data-atribuicao_congelada') || '',
+    qtdAtribuicoes: btn.getAttribute('data-qtde_atribuicoes') || ''
+  };
+}
+
+// Baixa o historico de um professor direto do endpoint do site (POST exportaExcel=1).
+async function baixarHistoricoLinha(btn, escola, ext){
+  var dados = dadosDaLinha(btn);
+  if(!dados.nome) return {ok:false, erro:'nome do professor nao encontrado na linha'};
+  if(!dados.cpf) return {ok:false, erro:'cpf nao encontrado na linha'};
+
+  var resp = await fetch('/SedCargaHoraria/HistoricoAtribuicao/RelatorioHistoricoAtribuicoes', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+      'X-Requested-With': 'XMLHttpRequest'
+    },
+    body: new URLSearchParams(dados).toString(),
+    credentials: 'include'
+  });
+
+  var ct = (resp.headers.get('content-type')||'').toLowerCase();
+  var cd = (resp.headers.get('content-disposition')||'').toLowerCase();
+  var buf = await resp.arrayBuffer();
+  log('HTTP '+resp.status+' | '+(ct||'sem content-type')+' | '+buf.byteLength+' bytes', resp.ok?'ok':'er');
+  if(!resp.ok) return {ok:false, erro:'HTTP '+resp.status};
+  if(!buf.byteLength) return {ok:false, erro:'resposta vazia (sem dados para esta selecao?)'};
+
+  var extFinal = ext;
+  if(cd.indexOf('.csv')>=0 || ct.indexOf('csv')>=0) extFinal='csv';
+  else if(cd.indexOf('.xlsx')>=0 || ct.indexOf('spreadsheetml')>=0) extFinal='xlsx';
+  else if(cd.indexOf('.xls')>=0 || ct.indexOf('ms-excel')>=0) extFinal='xls';
+  else if(cd.indexOf('.pdf')>=0 || ct.indexOf('pdf')>=0) extFinal='pdf';
+  else if(ct.indexOf('html')>=0) extFinal='xls'; // tabela HTML abre no Excel
+
+  var b64 = arrayBufferToBase64(buf);
+  var r = await new Promise(function(resolve){
+    API.runtime.sendMessage({acao:'salvarArquivo', escola:escola, professor:dados.nome, ext:extFinal, base64:b64, mime:ct||'application/octet-stream'}, function(resp2){
+      if(API.runtime.lastError) return resolve({ok:false, erro:API.runtime.lastError.message});
+      resolve(resp2||{ok:false, erro:'sem resposta do background'});
+    });
+  });
+  return r;
+}
+
 // Fallback: se o site gerou um link blob: (download cliente-side), clica nele.
 function tentarDownloadBlob(){
   return new Promise(function(resolve){
@@ -288,48 +356,22 @@ async function processarTabelaProfessores(ext){
     var btn = botoes[i];
     var nome = nomeDaLinha(btn);
     log('('+ (i+1) +'/'+total+') '+nome+' ['+escola+']');
-    // Diagnostico: mostra o HTML do botao (ajuda a entender o site).
-    try{ log('Botao: '+String(btn.outerHTML||'').replace(/\s+/g,' ').slice(0,160), null); }catch(e){}
     try{
-      // Ativa a captura ANTES de disparar o download, para que
-      // downloads.onDeterminingFilename já esteja com `captura` definido.
-      var downloadPromise = esperarDownload(escola,nome,ext);
-
-      cliqueRobusto(btn); await sleep(700);
-
-      // Modal do Excel: escolhe "Arquivo CSV sem formatação".
       if(ext!=='pdf'){
-        var modalOk = await confirmarModalCsv(6000);
-        log(modalOk ? 'Modal CSV confirmado.' : 'Modal CSV nao apareceu (seguindo sem ele).', modalOk?'ok':null);
-        if(modalOk){ await clicarConfirmacaoModal(4000); }
-      }
-
-      // Agora aguarda o resultado da captura (já está ativada desde acima).
-      var rd = await downloadPromise;
-      if(rd&&rd.ok){ ok++; log('OK '+rd.arquivo,'ok'); }
-      else {
-        // Diagnostico: o navegador registrou algum download?
-        API.runtime.sendMessage({acao:'listarDownloads'}, function(resp){
-          if(resp && resp.downloads && resp.downloads.length){
-            var d=resp.downloads[0];
-            log('Diag: ultimo download "'+d.filename+'" estado='+d.state, null);
-          } else {
-            log('Diag: nenhum download registrado pelo navegador.', 'er');
-          }
-        });
-        log('Download nao capturado ('+(rd&&rd.erro)+'). Tentando blob...','er');
-        var blobOk = await tentarDownloadBlob();
-        if(blobOk){
-          var downloadPromise2 = esperarDownload(escola,nome,ext);
-          var rd2 = await downloadPromise2;
-          if(rd2&&rd2.ok){ ok++; log('OK (blob) '+rd2.arquivo,'ok'); }
-          else { fa++; log('Falha blob: '+(rd2&&rd2.erro),'er'); }
-        } else {
-          fa++; log('Falha: '+(rd&&rd.erro),'er');
-        }
+        // Download direto: POST exportaExcel=1 no mesmo endpoint da funcao do site.
+        var rd = await baixarHistoricoLinha(btn, escola, ext);
+        if(rd&&rd.ok){ ok++; log('OK '+rd.arquivo,'ok'); }
+        else { fa++; log('Falha no download direto: '+(rd&&rd.erro),'er'); }
+      } else {
+        // PDF: mantem o fluxo por clique + captura de download.
+        var downloadPromise = esperarDownload(escola,nome,ext);
+        cliqueRobusto(btn); await sleep(700);
+        var rd2 = await downloadPromise;
+        if(rd2&&rd2.ok){ ok++; log('OK '+rd2.arquivo,'ok'); }
+        else { fa++; log('Falha PDF: '+(rd2&&rd2.erro),'er'); }
       }
     }catch(e){ fa++; log('Erro '+nome+': '+e.message,'er'); }
-    await sleep(800);
+    await sleep(400);
   }
   return {ok:ok,fa:fa};
 }
