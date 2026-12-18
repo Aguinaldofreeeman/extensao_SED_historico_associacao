@@ -1,3 +1,6 @@
+(function(){
+if (window.__sedExtratorHistoricoAtivo) return;
+
 var API = (typeof browser !== 'undefined') ? browser : chrome;
 var SEL_ID = 'ddlEscolaPesquisar';
 var processando = false, deveParar = false, painel = null;
@@ -153,12 +156,9 @@ function esperarEBotaoGerar(ext, maxMs){
 /* Detecao da tabela de professores (pagina de resultado da pesquisa) */
 /* ------------------------------------------------------------------ */
 function temTabelaProfessores(){
-  var tabela = document.querySelector('table');
-  if(!tabela) return false;
-  var textos = Array.prototype.slice.call(tabela.querySelectorAll('th,td'))
-    .map(function(c){ return (c.textContent||'').trim().toLowerCase(); });
-  return textos.some(function(t){ return t.indexOf('exportar excel')>=0 || t.indexOf('exportar pdf')>=0; }) &&
-         textos.some(function(t){ return t.indexOf('nome')>=0; });
+  // So considera tabela de professores se houver botoes EXCEL/PDF nas linhas.
+  // (o cabecalho aparece mesmo com a tabela vazia, entao nao basta olhar th/td)
+  return botoesExportarPorLinha().length > 0;
 }
 
 // Extrai o nome do professor da linha (tr) que contem o botao.
@@ -349,11 +349,11 @@ function log(msg,cl){
 /* ------------------------------------------------------------------ */
 /* Fluxo A: tabela de professores (baixa Excel individual de cada um) */
 /* ------------------------------------------------------------------ */
-async function processarTabelaProfessores(ext){
+async function processarTabelaProfessores(ext, escolaForcada){
   // Reconsulta a tabela a cada iteracao: o site pode rerenderizar e trocar os nos.
   var total = botoesExportarPorLinha().length;
   if(!total){ log('Nenhum botao Exportar Excel encontrado na tabela.','er'); return {ok:0,fa:0}; }
-  var escola = nomeEscolaSelecionada();
+  var escola = escolaForcada || nomeEscolaSelecionada();
   log('Tabela detectada: '+total+' professor(es) para baixar | Escola: '+escola,'ok');
   var ok=0,fa=0;
   for(var i=0;i<total;i++){
@@ -385,8 +385,26 @@ async function processarTabelaProfessores(ext){
 }
 
 /* ------------------------------------------------------------------ */
-/* Fluxo B: dropdown de escola + botao Gerar (fluxo original)         */
+/* Fluxo B: dropdown de escola -> busca tabela -> baixa cada professor */
 /* ------------------------------------------------------------------ */
+function assinaturaTabela(){
+  return botoesExportarPorLinha().map(function(b){ return nomeDaLinha(b); }).join('|');
+}
+
+function esperarMudancaTabela(antes, maxMs){
+  return new Promise(function(resolve){
+    var inicio=Date.now();
+    function tentar(){
+      var b=botoesExportarPorLinha();
+      var atual=b.map(function(x){ return nomeDaLinha(x); }).join('|');
+      if(b.length && atual !== antes){ resolve(b); return; }
+      if(Date.now()-inicio>=maxMs){ resolve(b); return; }
+      setTimeout(tentar, 500);
+    }
+    tentar();
+  });
+}
+
 async function processarPorEscola(formato, ano){
   if(!temSelect()){ return {ok:0,fa:0}; }
   var ext=formato==='pdf'?'pdf':'xlsx';
@@ -399,25 +417,14 @@ async function processarPorEscola(formato, ano){
     var nome=opcoes[i].text.trim();
     log('('+ (i+1) +'/'+opcoes.length+') '+nome);
     try{
+      var antes = assinaturaTabela();
       selecionarEscola(opcoes[i].value); await sleep(700);
-      clicarPorQualquer(['pesquisar','buscar','consultar','filtrar'],'Pesquisar'); await sleep(1200);
-
-      var rger = await esperarEBotaoGerar(ext, 12000);
-      log('Cliquei em: '+rger.usado,'ok');
-
-      var rd = await esperarDownload(nome,nome,ext);
-      if(rd&&rd.ok){ ok++; log('OK '+rd.arquivo,'ok'); }
-      else {
-        log('Download nao capturado automaticamente ('+(rd&&rd.erro)+'). Tentando fallback blob...','er');
-        var blobOk = await tentarDownloadBlob();
-        if(blobOk){
-          var rd2 = await esperarDownload(nome,nome,ext);
-          if(rd2&&rd2.ok){ ok++; log('OK (blob) '+rd2.arquivo,'ok'); }
-          else { fa++; log('Falha blob: '+(rd2&&rd2.erro),'er'); }
-        } else {
-          fa++; log('Falha: '+(rd&&rd.erro),'er');
-        }
-      }
+      clicarPorQualquer(['pesquisar','buscar','consultar','filtrar'],'Pesquisar');
+      var botoes = await esperarMudancaTabela(antes, 15000);
+      if(!botoes.length){ fa++; log('Nenhum professor encontrado para '+nome,'er'); continue; }
+      log('Tabela carregada: '+botoes.length+' professor(es).','ok');
+      var r = await processarTabelaProfessores(ext, nome);
+      ok += r.ok; fa += r.fa;
     }catch(e){ fa++; log('Erro '+nome+': '+e.message,'er'); }
     await sleep(1000);
   }
@@ -430,12 +437,14 @@ async function iniciar(formato,ano){
   var ok=0,fa=0;
 
   // Decide o fluxo com base no que estiver na pagina.
-  if(temTabelaProfessores()){
-    log('Pagina de tabela de professores detectada. Baixando individual de cada um.','ok');
+  var botoes = botoesExportarPorLinha();
+  if(botoes.length > 0){
+    log('Tabela de professores detectada: '+botoes.length+' professor(es). Baixando individual de cada um.','ok');
     var ext=formato==='pdf'?'pdf':'xlsx';
     var r = await processarTabelaProfessores(ext);
     ok=r.ok; fa=r.fa;
   } else if(temSelect()){
+    log('Nenhuma tabela carregada; buscando cada escola do dropdown.','ok');
     var r = await processarPorEscola(formato,ano);
     ok=r.ok; fa=r.fa;
   } else {
@@ -447,7 +456,8 @@ async function iniciar(formato,ano){
   API.runtime.sendMessage({tipo:'fim'}).catch(function(){});
 }
 
-if(temSelect() || temTabelaProfessores()){
+if(!window.__sedExtratorHistoricoAtivo && (temSelect() || temTabelaProfessores())){
+  window.__sedExtratorHistoricoAtivo = true;
   criarPainel();
   API.runtime.onMessage.addListener(function(m,s,resp){
     if(m.acao==='verificar'){
@@ -463,3 +473,4 @@ if(temSelect() || temTabelaProfessores()){
     if(m.acao==='parar'){ deveParar=true; resp({ok:true}); return; }
   });
 }
+})();
