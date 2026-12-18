@@ -43,6 +43,26 @@ async function confirmarModalCsv(maxMs){
   return false;
 }
 
+// Após escolher a opcao CSV no modal, clica no botao de confirmacao/OK do modal, se houver.
+async function clicarConfirmacaoModal(maxMs){
+  var termos=['ok','confirmar','exportar','baixar','gerar','continuar','fechar','sim'];
+  var inicio=Date.now();
+  while(Date.now()-inicio < (maxMs||4000)){
+    var clicou=false;
+    var botoes=Array.prototype.slice.call(document.querySelectorAll('button,input[type=button],input[type=submit],a'));
+    for(var i=0;i<botoes.length;i++){
+      var b=botoes[i];
+      var txt=((b.innerText||b.value||b.textContent||'').trim()).toLowerCase();
+      if(termos.some(function(t){return txt===t || txt.indexOf(t)>=0;})){
+        try{ b.click(); clicou=true; break; }catch(e){}
+      }
+    }
+    if(clicou){ await sleep(500); return true; }
+    await sleep(250);
+  }
+  return false;
+}
+
 // Procura um botao/link cujos textos contenham qualquer um dos termos informados.
 function clicarPorQualquer(textos, campo){
   textos = Array.isArray(textos) ? textos : [textos];
@@ -197,21 +217,28 @@ async function processarTabelaProfessores(ext){
     var nome = nomeDaLinha(btn);
     log('('+ (i+1) +'/'+total+') '+nome+' ['+escola+']');
     try{
-      btn.click(); await sleep(600);
+      // Ativa a captura ANTES de disparar o download, para que
+      // downloads.onDeterminingFilename já esteja com `captura` definido.
+      var downloadPromise = esperarDownload(escola,nome,ext);
+
+      btn.click(); await sleep(700);
 
       // Modal do Excel: escolhe "Arquivo CSV sem formatação".
       if(ext!=='pdf'){
         var modalOk = await confirmarModalCsv(6000);
         log(modalOk ? 'Modal CSV confirmado.' : 'Modal CSV nao apareceu (seguindo sem ele).', modalOk?'ok':null);
+        if(modalOk){ await clicarConfirmacaoModal(4000); }
       }
 
-      var rd = await esperarDownload(escola,nome,ext);
+      // Agora aguarda o resultado da captura (já está ativada desde acima).
+      var rd = await downloadPromise;
       if(rd&&rd.ok){ ok++; log('OK '+rd.arquivo,'ok'); }
       else {
         log('Download nao capturado ('+(rd&&rd.erro)+'). Tentando blob...','er');
         var blobOk = await tentarDownloadBlob();
         if(blobOk){
-          var rd2 = await esperarDownload(escola,nome,ext);
+          var downloadPromise2 = esperarDownload(escola,nome,ext);
+          var rd2 = await downloadPromise2;
           if(rd2&&rd2.ok){ ok++; log('OK (blob) '+rd2.arquivo,'ok'); }
           else { fa++; log('Falha blob: '+(rd2&&rd2.erro),'er'); }
         } else {

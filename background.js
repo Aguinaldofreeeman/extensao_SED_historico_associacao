@@ -23,10 +23,12 @@ function ehArquivoRelatorio(item) {
   return nome.endsWith('.pdf') ||
          nome.endsWith('.xls')  ||
          nome.endsWith('.xlsx') ||
+         nome.endsWith('.csv')  ||
          url.indexOf('pdf') >= 0 ||
          url.indexOf('excel') >= 0 ||
          url.indexOf('xls') >= 0 ||
-         url.indexOf('gerar') >= 0;
+         url.indexOf('gerar') >= 0 ||
+         url.indexOf('csv') >= 0;
 }
 
 function finalizarCaptura(ok, arquivo, erro) {
@@ -34,18 +36,44 @@ function finalizarCaptura(ok, arquivo, erro) {
   var c = captura;
   captura = null;
   if (c.timer) { clearTimeout(c.timer); c.timer = null; }
+  if (c.pollTimer) { clearInterval(c.pollTimer); c.pollTimer = null; }
   try { c.respond({ ok: ok, arquivo: arquivo, erro: erro }); } catch (e) {}
 }
 
 /* ------------------------------------------------------------------ */
 /* 1) onMessage: startCapture                                         */
 /* ------------------------------------------------------------------ */
+// Verifica downloads recentes (backup se onDeterminingFilename nao disparar).
+function verificarDownloadsRecentes() {
+  if (!captura) return;
+  var agora = Date.now();
+  API.downloads.search({ limit: 20 }, function (itens) {
+    if (!captura) return;
+    var achado = itens.some(function (it) {
+      var start = it.startTime || 0;
+      if (agora - start > 120000) return false; // so downloads nos ultimos 2 min
+      if (!ehArquivoRelatorio(it)) return false;
+      return true;
+    });
+    if (achado) {
+      var c = captura;
+      var destino = nomeArquivo(c.escola, c.professor, c.ext);
+      finalizarCaptura(true, destino, null);
+    }
+  });
+}
+
 API.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
   if (msg.acao === 'startCapture') {
     captura = { escola: msg.escola, professor: msg.professor || msg.escola, ext: msg.ext, respond: sendResponse, timer: null };
     captura.timer = setTimeout(function () {
       finalizarCaptura(false, null, 'timeout 60s');
     }, 60000);
+    // Polling de backup: verifica downloads recentes a cada 1s enquanto houver captura ativa.
+    captura.pollTimer = setInterval(function () {
+      if (!captura) { clearInterval(captura.pollTimer); captura.pollTimer = null; return; }
+      verificarDownloadsRecentes();
+    }, 1000);
     return true;
   }
   if (msg.acao === 'capturarUrl') {
@@ -55,6 +83,10 @@ API.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
     captura.timer = setTimeout(function () {
       finalizarCaptura(false, null, 'timeout 60s (url)');
     }, 60000);
+    captura.pollTimer = setInterval(function () {
+      if (!captura) { clearInterval(captura.pollTimer); captura.pollTimer = null; return; }
+      verificarDownloadsRecentes();
+    }, 1000);
     return true;
   }
 });
