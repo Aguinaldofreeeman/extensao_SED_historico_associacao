@@ -16,6 +16,14 @@ function selecionarEscola(v){
 // Nome da escola selecionada no dropdown (ou "sem_escola" se nao houver dropdown).
 function nomeEscolaSelecionada(){
   var sel=document.getElementById(SEL_ID);
+  if(!sel){
+    // Procura qualquer <select> cujo id/nome contenha "escola".
+    var sels=Array.prototype.slice.call(document.querySelectorAll('select'));
+    for(var i=0;i<sels.length;i++){
+      var idn=((sels[i].id||'')+' '+(sels[i].name||'')).toLowerCase();
+      if(idn.indexOf('escola')>=0){ sel=sels[i]; break; }
+    }
+  }
   if(sel){
     var op=sel.options && sel.selectedIndex>=0 ? sel.options[sel.selectedIndex] : null;
     if(op && op.text && op.text.trim()) return op.text.trim();
