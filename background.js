@@ -3,13 +3,19 @@ var API = (typeof browser !== 'undefined') ? browser : chrome;
 /* ------------------------------------------------------------------ */
 /* Estado da captura ativa (uma escola de cada vez)                   */
 /* ------------------------------------------------------------------ */
-var captura = null;                 // {escola, ext, respond, timer}
+var captura = null;                 // {escola, professor, ext, respond, timer}
 
 function sanitiza(n) {
   return n.replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, ' ').trim();
 }
-function nomeArquivo(escola, ext) {
-  return 'historico_associacoes_SED/' + sanitiza(escola) + '/' + sanitiza(escola) + '.' + ext;
+function nomeArquivo(escola, professor, ext) {
+  var escolaS = sanitiza(escola || 'sem_escola');
+  var profS = sanitiza(professor || escolaS);
+  return 'HistoricoAssociacoes/' + escolaS + '/' + profS + '.' + ext;
+}
+// Compatibilidade: apenas escola (fluxo antigo)
+function nomeArquivoEscola(escola, ext) {
+  return nomeArquivo(escola, escola, ext);
 }
 function ehArquivoRelatorio(item) {
   var nome = (item.filename || '').toLowerCase();
@@ -36,7 +42,7 @@ function finalizarCaptura(ok, arquivo, erro) {
 /* ------------------------------------------------------------------ */
 API.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
   if (msg.acao === 'startCapture') {
-    captura = { escola: msg.escola, ext: msg.ext, respond: sendResponse, timer: null };
+    captura = { escola: msg.escola, professor: msg.professor || msg.escola, ext: msg.ext, respond: sendResponse, timer: null };
     captura.timer = setTimeout(function () {
       finalizarCaptura(false, null, 'timeout 60s');
     }, 60000);
@@ -44,7 +50,7 @@ API.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
   }
   if (msg.acao === 'capturarUrl') {
     // Chamado pelo content script quando nao ha download (ex. navegacao para PDF/viewer).
-    var c = { escola: msg.escola, ext: msg.ext, respond: sendResponse, timer: null };
+    var c = { escola: msg.escola, professor: msg.professor || msg.escola, ext: msg.ext, respond: sendResponse, timer: null };
     captura = c;
     captura.timer = setTimeout(function () {
       finalizarCaptura(false, null, 'timeout 60s (url)');
@@ -63,7 +69,7 @@ API.downloads.onDeterminingFilename.addListener(function (item, suggest) {
   if (!ehArquivoRelatorio(item)) return;
 
   var c = captura;
-  var destino = nomeArquivo(c.escola, c.ext);
+  var destino = nomeArquivo(c.escola, c.professor, c.ext);
 
   // Intercepta: define o nome padronizado e salva direto (sem salvar na pasta padrao depois).
   suggest({ filename: destino, conflictAction: 'uniquify' });
@@ -84,7 +90,7 @@ API.downloads.onCreated.addListener(function (item) {
   if (!captura) return;
 
   var c = captura;
-  var destino = nomeArquivo(c.escola, c.ext);
+  var destino = nomeArquivo(c.escola, c.professor, c.ext);
 
   // Re-tenta baixar com o nome padronizado apenas se a url nao for blob:
   // (blob: nao e acessavel a partir do service worker).
@@ -122,7 +128,7 @@ function tentarCapturarNavegacao(details) {
   if (!ehArquivoRelatorio({ url: url, filename: '' })) return;
 
   var c = captura;
-  var destino = nomeArquivo(c.escola, c.ext);
+  var destino = nomeArquivo(c.escola, c.professor, c.ext);
 
   // Tenta baixar a URL diretamente (funciona para PDF/Excel servidos pelo servidor).
   if (url.indexOf('blob:') === 0) {

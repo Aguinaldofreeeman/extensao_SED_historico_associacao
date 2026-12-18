@@ -13,6 +13,36 @@ function selecionarEscola(v){
   sel.dispatchEvent(new Event('input',{bubbles:true}));
 }
 
+// Nome da escola selecionada no dropdown (ou "sem_escola" se nao houver dropdown).
+function nomeEscolaSelecionada(){
+  var sel=document.getElementById(SEL_ID);
+  if(sel){
+    var op=sel.options && sel.selectedIndex>=0 ? sel.options[sel.selectedIndex] : null;
+    if(op && op.text && op.text.trim()) return op.text.trim();
+    if(sel.value && sel.value.trim()) return sel.value.trim();
+  }
+  return 'sem_escola';
+}
+
+// Clica na opcao "Arquivo CSV sem formatação" do modal do Excel, se ele aparecer.
+async function confirmarModalCsv(maxMs){
+  var inicio=Date.now();
+  while(Date.now()-inicio < (maxMs||6000)){
+    var clicou=false;
+    var candidatos=Array.prototype.slice.call(document.querySelectorAll('button,a,input[type=button],input[type=submit],label,span,div[role="button"],[onclick]'));
+    for(var i=0;i<candidatos.length;i++){
+      var el=candidatos[i];
+      var txt=((el.innerText||el.value||el.textContent||el.getAttribute('aria-label')||'').trim()).toLowerCase();
+      if(txt.indexOf('arquivo csv sem formata')>=0 || (txt.indexOf('csv sem formata')>=0)){
+        try{ el.click(); clicou=true; break; }catch(e){}
+      }
+    }
+    if(clicou){ await sleep(500); return true; }
+    await sleep(250);
+  }
+  return false;
+}
+
 // Procura um botao/link cujos textos contenham qualquer um dos termos informados.
 function clicarPorQualquer(textos, campo){
   textos = Array.isArray(textos) ? textos : [textos];
@@ -103,11 +133,11 @@ function botoesExportarPorLinha(){
   return botoes;
 }
 
-function esperarDownload(nome, ext){
+function esperarDownload(escola, professor, ext){
   return new Promise(function(resolve){
     var done=false;
     function fin(r){ if(!done){done=true;resolve(r);} }
-    API.runtime.sendMessage({acao:'startCapture',escola:nome,ext:ext}, function(resp){
+    API.runtime.sendMessage({acao:'startCapture',escola:escola,professor:professor,ext:ext}, function(resp){
       if(API.runtime.lastError) return fin({ok:false,erro:API.runtime.lastError.message});
       fin(resp||{ok:false,erro:'sem resposta'});
     });
@@ -152,24 +182,36 @@ function log(msg,cl){
 /* Fluxo A: tabela de professores (baixa Excel individual de cada um) */
 /* ------------------------------------------------------------------ */
 async function processarTabelaProfessores(ext){
-  var botoes = botoesExportarPorLinha();
-  if(!botoes.length){ log('Nenhum botao Exportar Excel encontrado na tabela.','er'); return {ok:0,fa:0}; }
-  log('Tabela detectada: '+botoes.length+' professor(es) para baixar.','ok');
+  // Reconsulta a tabela a cada iteracao: o site pode rerenderizar e trocar os nos.
+  var total = botoesExportarPorLinha().length;
+  if(!total){ log('Nenhum botao Exportar Excel encontrado na tabela.','er'); return {ok:0,fa:0}; }
+  var escola = nomeEscolaSelecionada();
+  log('Tabela detectada: '+total+' professor(es) para baixar | Escola: '+escola,'ok');
   var ok=0,fa=0;
-  for(var i=0;i<botoes.length;i++){
+  for(var i=0;i<total;i++){
     if(deveParar){ log('Parado pelo usuario.','er'); break; }
+
+    var botoes = botoesExportarPorLinha();
+    if(i>=botoes.length){ log('Tabela mudou; nada para clicar na posicao '+(i+1)+'.','er'); fa++; continue; }
     var btn = botoes[i];
     var nome = nomeDaLinha(btn);
-    log('('+ (i+1) +'/'+botoes.length+') '+nome);
+    log('('+ (i+1) +'/'+total+') '+nome+' ['+escola+']');
     try{
-      btn.click(); await sleep(800);
-      var rd = await esperarDownload(nome,ext);
+      btn.click(); await sleep(600);
+
+      // Modal do Excel: escolhe "Arquivo CSV sem formatação".
+      if(ext!=='pdf'){
+        var modalOk = await confirmarModalCsv(6000);
+        log(modalOk ? 'Modal CSV confirmado.' : 'Modal CSV nao apareceu (seguindo sem ele).', modalOk?'ok':null);
+      }
+
+      var rd = await esperarDownload(escola,nome,ext);
       if(rd&&rd.ok){ ok++; log('OK '+rd.arquivo,'ok'); }
       else {
         log('Download nao capturado ('+(rd&&rd.erro)+'). Tentando blob...','er');
         var blobOk = await tentarDownloadBlob();
         if(blobOk){
-          var rd2 = await esperarDownload(nome,ext);
+          var rd2 = await esperarDownload(escola,nome,ext);
           if(rd2&&rd2.ok){ ok++; log('OK (blob) '+rd2.arquivo,'ok'); }
           else { fa++; log('Falha blob: '+(rd2&&rd2.erro),'er'); }
         } else {
@@ -203,13 +245,13 @@ async function processarPorEscola(formato, ano){
       var rger = await esperarEBotaoGerar(ext, 12000);
       log('Cliquei em: '+rger.usado,'ok');
 
-      var rd = await esperarDownload(nome,ext);
+      var rd = await esperarDownload(nome,nome,ext);
       if(rd&&rd.ok){ ok++; log('OK '+rd.arquivo,'ok'); }
       else {
         log('Download nao capturado automaticamente ('+(rd&&rd.erro)+'). Tentando fallback blob...','er');
         var blobOk = await tentarDownloadBlob();
         if(blobOk){
-          var rd2 = await esperarDownload(nome,ext);
+          var rd2 = await esperarDownload(nome,nome,ext);
           if(rd2&&rd2.ok){ ok++; log('OK (blob) '+rd2.arquivo,'ok'); }
           else { fa++; log('Falha blob: '+(rd2&&rd2.erro),'er'); }
         } else {
