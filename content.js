@@ -55,6 +55,29 @@ function esperarEBotaoGerar(ext, maxMs){
   });
 }
 
+// Clica na opcao do modal que aparece apos gerar (ex: "Arquivo CSV sem formatacao").
+function clicarOpcaoModal(ext, maxMs){
+  var termos = ext==='pdf' ? ['arquivo pdf','pdf sem','pdf']
+                           : ['arquivo csv sem formatacao','csv sem formatacao','arquivo csv','csv'];
+  return new Promise(function(resolve, reject){
+    var inicio = Date.now();
+    function tentar(){
+      try {
+        var r = clicarPorQualquer(termos, 'opcao '+ext.toUpperCase());
+        resolve(r);
+      } catch (e){
+        if (Date.now() - inicio >= maxMs){
+          // Modal pode nao aparecer (download direto). Nao e erro fatal.
+          resolve(null);
+        } else {
+          setTimeout(tentar, 500);
+        }
+      }
+    }
+    tentar();
+  });
+}
+
 function esperarDownload(escola, ext){
   return new Promise(function(resolve){
     var done=false;
@@ -122,6 +145,11 @@ async function iniciar(formato,ano){
       // Aguarda o botao Gerar aparecer (polling, ate 12s) e clica.
       var rger = await esperarEBotaoGerar(ext, 12000);
       log('Cliquei em: '+rger.usado,'ok');
+
+      // Aguarda o modal de opcao de arquivo (ex: "Arquivo CSV sem formatacao") e clica.
+      var rop = await clicarOpcaoModal(ext, 5000);
+      if(rop) log('Opcao do modal: '+rop.usado,'ok');
+      else log('Nenhum modal apareceu (download direto).','ok');
 
       // Espera o download ser capturado pelo background.
       var rd = await esperarDownload(nome,ext);
